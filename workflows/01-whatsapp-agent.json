@@ -1,0 +1,847 @@
+{
+  "id": "waAgentMainFlow1",
+  "name": "WhatsApp AI Agent – main",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "whatsapp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "6a3cb029-db8e-450c-ab8d-ca8d50ede299",
+      "name": "Verify webhook (GET)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        -300
+      ],
+      "webhookId": "6a1f0c52-wa-verify-0001"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.query['hub.verify_token'] === $env.WA_VERIFY_TOKEN ? $json.query['hub.challenge'] : 'forbidden' }}",
+        "options": {
+          "responseCode": "={{ $json.query['hub.verify_token'] === $env.WA_VERIFY_TOKEN ? 200 : 403 }}"
+        }
+      },
+      "id": "c28bcff3-10d4-41d7-ba6d-4bd64c0f6d80",
+      "name": "Answer verification",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        240,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp",
+        "options": {}
+      },
+      "id": "deee825a-bcab-4fe1-a173-3bed2a768d9d",
+      "name": "WhatsApp incoming (POST)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6a1f0c52-wa-incoming-01"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract the customer message from Meta's webhook payload.\n// Status updates (delivered/read) and unsupported types are ignored.\nconst out = [];\nconst owner = ($env.OWNER_PHONE || '').replace(/\\D/g, '');\nfor (const item of $input.all()) {\n  const body = item.json.body || item.json;\n  for (const entry of body.entry || []) {\n    for (const change of entry.changes || []) {\n      const v = change.value || {};\n      const names = Object.fromEntries((v.contacts || []).map(c => [c.wa_id, c.profile?.name]));\n      for (const m of v.messages || []) {\n        if (owner && m.from === owner) continue; // owner messages only keep the 24h window open\n        let text = null, mediaId = null;\n        if (m.type === 'text') text = m.text?.body;\n        else if (m.type === 'audio') mediaId = m.audio?.id;\n        else if (m.type === 'button') text = m.button?.text;\n        else if (m.type === 'interactive') text = m.interactive?.button_reply?.title || m.interactive?.list_reply?.title;\n        else text = `[הלקוח שלח הודעה מסוג ${m.type} שהבוט לא יודע לקרוא]`;\n        out.push({ json: {\n          from: m.from,\n          name: names[m.from] || null,\n          messageId: m.id,\n          type: m.type === 'audio' ? 'audio' : 'text',\n          text,\n          mediaId,\n        }});\n      }\n    }\n  }\n}\nreturn out;"
+      },
+      "id": "ac5e5017-a4e0-4491-974a-e8c4685ab9a3",
+      "name": "Parse message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO messages (phone, direction, content, wa_message_id)\n  VALUES ($1, 'in', COALESCE($2, '[הודעה קולית]'), $3)\n  ON CONFLICT (wa_message_id) DO NOTHING\n  RETURNING id\n), c AS (\n  INSERT INTO contacts (phone, name, last_inbound_at, followups_sent)\n  VALUES ($1, NULLIF($4, ''), now(), 0)\n  ON CONFLICT (phone) DO UPDATE\n    SET last_inbound_at = now(), followups_sent = 0,\n        name = COALESCE(contacts.name, EXCLUDED.name)\n  RETURNING name, takeover_at\n)\nSELECT\n  (SELECT count(*) FROM ins)::int AS is_new,\n  COALESCE((SELECT takeover_at > now() - interval '24 hours' FROM c), false) AS human_active,\n  (SELECT name FROM c) AS contact_name,\n  (SELECT value FROM settings WHERE key = 'system_prompt') AS system_prompt,\n  (SELECT value FROM settings WHERE key = 'knowledge') AS knowledge;",
+        "options": {
+          "queryReplacement": "={{ [ $json.from, $json.text, $json.messageId, $json.name || '' ] }}"
+        }
+      },
+      "id": "a0fd7fa8-23ed-407b-b165-51b10275f5c4",
+      "name": "Save inbound + load context",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        480,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "de8dbe0a-d033-499e-b3da-3108b2588175",
+              "leftValue": "={{ $json.is_new }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            },
+            {
+              "id": "8a761c0f-38e9-4e04-850d-75879d376cdc",
+              "leftValue": "={{ $json.human_active }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "43712f35-67f6-4265-894f-2f3330d0e5bb",
+      "name": "Should bot answer?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.4,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WA_GRAPH_URL }}/{{ $env.WA_PHONE_NUMBER_ID }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { messaging_product: 'whatsapp', status: 'read', message_id: $('Parse message').first().json.messageId } }}",
+        "options": {}
+      },
+      "id": "ee7e5b6c-2a0b-4d2d-9c6b-79a4dda9a92e",
+      "name": "Mark as read",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        -200
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "waHeaderAuth0001",
+          "name": "WhatsApp Cloud API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "68b9fb5e-c5d7-4bd5-9549-36a015e7ce12",
+              "leftValue": "={{ $('Parse message').first().json.type }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "audio"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "53f155f9-173d-4a58-9da2-3416fd6f94e4",
+      "name": "Voice message?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.WA_GRAPH_URL }}/{{ $('Parse message').first().json.mediaId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "721fb044-a0b2-49f0-894e-5cd129db0b78",
+      "name": "Get audio URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        -100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "waHeaderAuth0001",
+          "name": "WhatsApp Cloud API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "6457af08-4283-4ba1-8d2c-ac813e01394d",
+      "name": "Download audio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1440,
+        -100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "waHeaderAuth0001",
+          "name": "WhatsApp Cloud API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OPENAI_BASE_URL || 'https://api.openai.com/v1' }}/audio/transcriptions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "model",
+              "value": "={{ $env.OPENAI_TRANSCRIBE_MODEL }}"
+            },
+            {
+              "name": "language",
+              "value": "he"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "62733da3-ac79-4514-b591-eff3367a1aaa",
+      "name": "Transcribe (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1680,
+        -100
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "openAiApiCred001",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cd99f4b5-4411-4fd0-98df-8730c89bd9f7",
+              "name": "text",
+              "value": "=[הודעה קולית] {{ $json.text }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f76f1ea2-f678-4be4-9718-ebfcb8bc5f5a",
+      "name": "Voice → text",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1920,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3a113a59-be92-4ed9-b7e9-e088098705d0",
+              "name": "text",
+              "value": "={{ $('Parse message').first().json.text }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "67c05dd1-5da2-4464-83d7-7e1f0e46b1a1",
+      "name": "Text",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1920,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.text }}",
+        "options": {
+          "systemMessage": "={{ $('Save inbound + load context').first().json.system_prompt }}\n\n## מידע על העסק\n{{ $('Save inbound + load context').first().json.knowledge }}\n\n## הקשר\n- עכשיו: {{ $now.setZone('Asia/Jerusalem').setLocale('he').toFormat(\"cccc, dd/MM/yyyy HH:mm\") }} (תאריך ISO: {{ $now.setZone('Asia/Jerusalem').toISODate() }})\n- שם הלקוח (אם ידוע): {{ $('Save inbound + load context').first().json.contact_name || 'לא ידוע' }}",
+          "maxIterations": 8
+        }
+      },
+      "id": "09176620-c7c2-4950-8b12-7e171c0d52eb",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.OPENAI_MODEL }}"
+        },
+        "responsesApiEnabled": false,
+        "options": {}
+      },
+      "id": "1c2811ac-e842-44ea-8a20-62a2fd528e8c",
+      "name": "OpenAI model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        2000,
+        260
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "openAiApiCred001",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Parse message').first().json.from }}",
+        "contextWindowLength": 20
+      },
+      "id": "2295ba09-d33a-4aef-8882-464978e11ec5",
+      "name": "Conversation memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.4,
+      "position": [
+        2140,
+        260
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Returns the free appointment start times (HH:MM, Israel time) for one date, or NO_FREE_SLOTS if the day is full or the business is closed. Input: date in YYYY-MM-DD.",
+        "operation": "executeQuery",
+        "query": "SELECT COALESCE(string_agg(to_char(s AT TIME ZONE 'Asia/Jerusalem', 'HH24:MI'), ', ' ORDER BY s), 'NO_FREE_SLOTS') AS free_slots\nFROM generate_series(\n  ($1::date + time '08:00') AT TIME ZONE 'Asia/Jerusalem',\n  ($1::date + time '18:15') AT TIME ZONE 'Asia/Jerusalem',\n  interval '45 minutes') AS s\nWHERE extract(dow FROM $1::date) BETWEEN 0 AND 4\n  AND s > now() + interval '1 hour'\n  AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.status = 'booked' AND a.starts_at = s);",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('date', 'Date to check, format YYYY-MM-DD', 'string') ] }}"
+        }
+      },
+      "id": "2fb249ef-f314-4d83-971c-04de5ea24695",
+      "name": "check_availability",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.8,
+      "position": [
+        2280,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Books an appointment for the current customer. Only use a slot returned by check_availability. Returns BOOKED or SLOT_NOT_AVAILABLE.",
+        "operation": "executeQuery",
+        "query": "WITH slot AS (\n  SELECT (($1::date + $2::time) AT TIME ZONE 'Asia/Jerusalem') AS ts\n), ok AS (\n  SELECT ts FROM slot\n  WHERE ts > now()\n    AND extract(dow FROM $1::date) BETWEEN 0 AND 4\n    AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.status = 'booked' AND a.starts_at = slot.ts)\n), ins AS (\n  INSERT INTO appointments (phone, name, service, starts_at)\n  SELECT $5, $4, $3, ts FROM ok\n  ON CONFLICT DO NOTHING\n  RETURNING id, starts_at\n), upd AS (\n  UPDATE contacts SET name = $4, status = 'booked'\n  WHERE phone = $5 AND EXISTS (SELECT 1 FROM ins)\n), notify AS (\n  INSERT INTO notifications (kind, phone, body)\n  SELECT 'booking', $5, '📅 תור חדש: ' || $4 || ' (' || $5 || ') – ' || $3 || ', ' ||\n         to_char(starts_at AT TIME ZONE 'Asia/Jerusalem', 'DD/MM HH24:MI')\n  FROM ins\n)\nSELECT CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 'BOOKED' ELSE 'SLOT_NOT_AVAILABLE' END AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('date', 'Appointment date, YYYY-MM-DD', 'string'), $fromAI('time', 'Start time HH:MM, exactly as returned by check_availability', 'string'), $fromAI('service', 'Treatment / service name', 'string'), $fromAI('full_name', 'Customer full name', 'string'), $('Parse message').first().json.from ] }}"
+        }
+      },
+      "id": "01017e5e-3ebb-4dca-a71d-10db8dfe4609",
+      "name": "book_appointment",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.8,
+      "position": [
+        2420,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Lists the current customer's upcoming appointments.",
+        "operation": "executeQuery",
+        "query": "SELECT COALESCE(string_agg(service || ' – ' || to_char(starts_at AT TIME ZONE 'Asia/Jerusalem', 'YYYY-MM-DD HH24:MI'), '; ' ORDER BY starts_at), 'NO_UPCOMING_APPOINTMENTS') AS appointments\nFROM appointments\nWHERE phone = $1 AND status = 'booked' AND starts_at > now();",
+        "options": {
+          "queryReplacement": "={{ [ $('Parse message').first().json.from ] }}"
+        }
+      },
+      "id": "4fcb0d13-3fdc-4cad-b32b-d2cd3e53c356",
+      "name": "get_my_appointments",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.8,
+      "position": [
+        2560,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Cancels one of the current customer's upcoming appointments. Returns CANCELLED or NOT_FOUND.",
+        "operation": "executeQuery",
+        "query": "WITH c AS (\n  UPDATE appointments SET status = 'cancelled'\n  WHERE phone = $3 AND status = 'booked'\n    AND starts_at = (($1::date + $2::time) AT TIME ZONE 'Asia/Jerusalem')\n  RETURNING name, service, starts_at\n), notify AS (\n  INSERT INTO notifications (kind, phone, body)\n  SELECT 'cancel', $3, '❌ תור בוטל: ' || COALESCE(name, $3) || ' – ' || service || ', ' ||\n         to_char(starts_at AT TIME ZONE 'Asia/Jerusalem', 'DD/MM HH24:MI')\n  FROM c\n)\nSELECT CASE WHEN EXISTS (SELECT 1 FROM c) THEN 'CANCELLED' ELSE 'NOT_FOUND' END AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('date', 'Appointment date, YYYY-MM-DD', 'string'), $fromAI('time', 'Appointment start time HH:MM', 'string'), $('Parse message').first().json.from ] }}"
+        }
+      },
+      "id": "b6f85959-5198-4669-ab14-2b3e37f9508d",
+      "name": "cancel_appointment",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.8,
+      "position": [
+        2700,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Saves the customer's name and what they are interested in (CRM). Call as soon as you learn either.",
+        "operation": "executeQuery",
+        "query": "UPDATE contacts\nSET name = COALESCE(NULLIF($1, ''), name),\n    interest = COALESCE(NULLIF($2, ''), interest),\n    status = CASE WHEN status = 'new' THEN 'qualified' ELSE status END\nWHERE phone = $3\nRETURNING 'SAVED' AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('full_name', 'Customer full name, empty if unknown', 'string'), $fromAI('interest', 'What the customer is looking for, empty if unknown', 'string'), $('Parse message').first().json.from ] }}"
+        }
+      },
+      "id": "64650f80-b9b9-4d83-baf4-a1cc1986a494",
+      "name": "save_lead_details",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.8,
+      "position": [
+        2840,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Hands the conversation to a human. The business owner is notified and the bot stays silent with this customer for 24 hours. Use when the customer asks for a person, is upset, or you cannot answer.",
+        "operation": "executeQuery",
+        "query": "WITH u AS (\n  UPDATE contacts SET takeover_at = now(), status = 'handoff'\n  WHERE phone = $2\n  RETURNING name\n)\nINSERT INTO notifications (kind, phone, body)\nSELECT 'handoff', $2, '🙋 לקוח מבקש נציג: ' || COALESCE((SELECT name FROM u), '') || ' wa.me/' || $2 || E'\\nסיבה: ' || $1\nRETURNING 'HUMAN_NOTIFIED' AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('reason', 'Short reason for the handoff', 'string'), $('Parse message').first().json.from ] }}"
+        }
+      },
+      "id": "6a55a794-7d42-4d18-ad68-c1bf66eb7f9c",
+      "name": "request_human",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.8,
+      "position": [
+        2980,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WA_GRAPH_URL }}/{{ $env.WA_PHONE_NUMBER_ID }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { messaging_product: 'whatsapp', to: $('Parse message').first().json.from, type: 'text', text: { preview_url: false, body: $json.output } } }}",
+        "options": {}
+      },
+      "id": "bddac05c-cdde-4dfb-87b0-3033f326d222",
+      "name": "Send reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2600,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "waHeaderAuth0001",
+          "name": "WhatsApp Cloud API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO messages (phone, direction, content) VALUES ($1, 'out', $2);\nUPDATE contacts SET last_outbound_at = now() WHERE phone = $1;",
+        "options": {
+          "queryReplacement": "={{ [ $('Parse message').first().json.from, $('AI Agent').first().json.output ] }}"
+        }
+      },
+      "id": "d17ecf86-4fd1-4930-8890-c55d095a4c6a",
+      "name": "Log reply",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2840,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Verify webhook (GET)": {
+      "main": [
+        [
+          {
+            "node": "Answer verification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp incoming (POST)": {
+      "main": [
+        [
+          {
+            "node": "Parse message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse message": {
+      "main": [
+        [
+          {
+            "node": "Save inbound + load context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save inbound + load context": {
+      "main": [
+        [
+          {
+            "node": "Should bot answer?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should bot answer?": {
+      "main": [
+        [
+          {
+            "node": "Mark as read",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Voice message?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Voice message?": {
+      "main": [
+        [
+          {
+            "node": "Get audio URL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get audio URL": {
+      "main": [
+        [
+          {
+            "node": "Download audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download audio": {
+      "main": [
+        [
+          {
+            "node": "Transcribe (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Voice → text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Voice → text": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conversation memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check_availability": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "book_appointment": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get_my_appointments": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "cancel_appointment": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "save_lead_details": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "request_human": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Send reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reply": {
+      "main": [
+        [
+          {
+            "node": "Log reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jerusalem"
+  },
+  "pinData": {},
+  "tags": []
+}

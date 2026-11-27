@@ -1,0 +1,498 @@
+{
+  "id": "waSchedulerFlow1",
+  "name": "WhatsApp AI Agent – scheduler (follow-ups, reminders, owner alerts)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "3ee6cb0f-850f-4df9-a925-d18fe4c6d148",
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE notifications SET sent = true\nWHERE id IN (SELECT id FROM notifications WHERE NOT sent ORDER BY id LIMIT 20)\nRETURNING id, body;",
+        "options": {}
+      },
+      "id": "71b18597-559d-468f-bf76-050439227f3d",
+      "name": "Claim owner notifications",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        260,
+        -220
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      },
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WA_GRAPH_URL }}/{{ $env.WA_PHONE_NUMBER_ID }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { messaging_product: 'whatsapp', to: $env.OWNER_PHONE, type: 'text', text: { body: $json.body } } }}",
+        "options": {}
+      },
+      "id": "086a5d42-a3b1-4f52-92e4-aa1534855282",
+      "name": "Notify owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        520,
+        -220
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "waHeaderAuth0001",
+          "name": "WhatsApp Cloud API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "84285e35-d61e-45c7-a214-8b1aededceab",
+              "leftValue": "={{ $json.body }}",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "56ce1737-a401-4143-8c02-2fb9107aa224",
+      "name": "Any notifications?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.4,
+      "position": [
+        390,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH due AS (\n  SELECT phone FROM contacts\n  WHERE status IN ('new', 'qualified')\n    AND (takeover_at IS NULL OR takeover_at < now() - interval '24 hours')\n    AND last_outbound_at > last_inbound_at\n    AND last_inbound_at > now() - interval '23 hours'\n    AND ((followups_sent = 0 AND last_outbound_at < now() - interval '3 hours')\n      OR (followups_sent = 1 AND last_outbound_at < now() - interval '6 hours'))\n    AND extract(hour FROM now() AT TIME ZONE 'Asia/Jerusalem') BETWEEN 9 AND 19\n    AND extract(dow FROM now() AT TIME ZONE 'Asia/Jerusalem') BETWEEN 0 AND 4\n  LIMIT 20\n)\nUPDATE contacts c SET followups_sent = c.followups_sent + 1, last_outbound_at = now()\nFROM due WHERE c.phone = due.phone\nRETURNING c.phone, c.name, c.followups_sent;",
+        "options": {}
+      },
+      "id": "86397396-76cf-4af8-b491-b69fbb441d98",
+      "name": "Claim follow-ups",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        260,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "4860ac87-4dac-4415-be25-3cd2b859f373",
+              "name": "phone",
+              "value": "={{ $json.phone }}",
+              "type": "string"
+            },
+            {
+              "id": "a8cefed2-40c0-4dca-9b00-d21334ec5f97",
+              "name": "text",
+              "type": "string",
+              "value": "={{ ($json.name ? 'היי ' + $json.name.split(' ')[0] + ', ' : 'היי, ') + ($json.followups_sent === 1 ? 'רק מוודאים שראית את ההודעה שלנו 🙂 אפשר לעזור לך לקבוע תור?' : 'אם עדיין רלוונטי – אשמח לעזור לך למצוא שעה שנוחה לך. פשוט תכתוב/י לי כאן.') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ed8bf795-c07e-48a7-b4ab-039fb7321c51",
+      "name": "Follow-up text",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WA_GRAPH_URL }}/{{ $env.WA_PHONE_NUMBER_ID }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { messaging_product: 'whatsapp', to: $json.phone, type: 'text', text: { body: $json.text } } }}",
+        "options": {}
+      },
+      "id": "765facd8-07f7-479b-aa5c-a70d79d52922",
+      "name": "Send follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "waHeaderAuth0001",
+          "name": "WhatsApp Cloud API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO messages (phone, direction, content) VALUES ($1, 'out', $2);",
+        "options": {
+          "queryReplacement": "={{ [ $('Follow-up text').item.json.phone, $('Follow-up text').item.json.text ] }}"
+        }
+      },
+      "id": "ce50fa2d-1ec1-4539-a4ae-3f2440b3e2f4",
+      "name": "Log follow-up",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1040,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ff8fa447-2030-4799-8df0-f90bca169349",
+              "leftValue": "={{ $json.phone }}",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d42d62ef-0f9e-4798-884b-49acce61649d",
+      "name": "Any follow-ups?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.4,
+      "position": [
+        390,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH due AS (\n  SELECT a.id FROM appointments a\n  WHERE a.status = 'booked' AND NOT a.reminder_sent\n    AND a.starts_at BETWEEN now() + interval '2 hours' AND now() + interval '26 hours'\n    AND extract(hour FROM now() AT TIME ZONE 'Asia/Jerusalem') BETWEEN 9 AND 20\n  LIMIT 20\n)\nUPDATE appointments a SET reminder_sent = true\nFROM due WHERE a.id = due.id\nRETURNING a.phone, COALESCE(a.name, '') AS name, a.service,\n  to_char(a.starts_at AT TIME ZONE 'Asia/Jerusalem', 'DD/MM') AS day,\n  to_char(a.starts_at AT TIME ZONE 'Asia/Jerusalem', 'HH24:MI') AS time,\n  COALESCE((SELECT last_inbound_at > now() - interval '23 hours' FROM contacts WHERE phone = a.phone), false) AS in_window;",
+        "options": {}
+      },
+      "id": "49be0ff0-69ac-4691-9e03-fcc2bc3f1f92",
+      "name": "Claim reminders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        260,
+        220
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Inside the 24h window a free-text message is allowed.\n// Outside it, WhatsApp requires an approved template (see docs/SETUP.md, step 6).\nreturn $input.all().map(({ json: a }) => {\n  const first = (a.name || '').split(' ')[0];\n  const text = `היי${first ? ' ' + first : ''}, תזכורת לתור שלך ל${a.service} ב-${a.day} בשעה ${a.time}. אם צריך לשנות – פשוט תכתוב/י כאן 🙏`;\n  const body = a.in_window\n    ? { messaging_product: 'whatsapp', to: a.phone, type: 'text', text: { body: text } }\n    : { messaging_product: 'whatsapp', to: a.phone, type: 'template',\n        template: { name: $env.REMINDER_TEMPLATE, language: { code: 'he' },\n          components: [{ type: 'body', parameters: [\n            { type: 'text', text: first || 'לקוח/ה' },\n            { type: 'text', text: a.day },\n            { type: 'text', text: a.time } ] }] } };\n  return { json: { phone: a.phone, text, body } };\n});"
+      },
+      "id": "2c00a8ec-1ec4-4f84-bb94-10092123623e",
+      "name": "Build reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WA_GRAPH_URL }}/{{ $env.WA_PHONE_NUMBER_ID }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "6533818f-0347-4265-8ffe-db9492e45720",
+      "name": "Send reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        780,
+        220
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "waHeaderAuth0001",
+          "name": "WhatsApp Cloud API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO messages (phone, direction, content) VALUES ($1, 'out', $2);",
+        "options": {
+          "queryReplacement": "={{ [ $('Build reminder').item.json.phone, $('Build reminder').item.json.text ] }}"
+        }
+      },
+      "id": "fb6003db-3b89-4936-ac54-e6a7fd5e13be",
+      "name": "Log reminder",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1040,
+        220
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgresBotCred1",
+          "name": "Bot Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5b18156d-8645-4543-9981-53b733cdfc19",
+              "leftValue": "={{ $json.phone }}",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6c6e2550-b4da-4681-9875-24cb0493b309",
+      "name": "Any reminders?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.4,
+      "position": [
+        390,
+        220
+      ]
+    }
+  ],
+  "connections": {
+    "Every 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Claim owner notifications",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Claim follow-ups",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Claim reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim owner notifications": {
+      "main": [
+        [
+          {
+            "node": "Any notifications?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any notifications?": {
+      "main": [
+        [
+          {
+            "node": "Notify owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim follow-ups": {
+      "main": [
+        [
+          {
+            "node": "Any follow-ups?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any follow-ups?": {
+      "main": [
+        [
+          {
+            "node": "Follow-up text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Follow-up text": {
+      "main": [
+        [
+          {
+            "node": "Send follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send follow-up": {
+      "main": [
+        [
+          {
+            "node": "Log follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim reminders": {
+      "main": [
+        [
+          {
+            "node": "Any reminders?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any reminders?": {
+      "main": [
+        [
+          {
+            "node": "Build reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build reminder": {
+      "main": [
+        [
+          {
+            "node": "Send reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reminder": {
+      "main": [
+        [
+          {
+            "node": "Log reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jerusalem"
+  },
+  "pinData": {},
+  "tags": []
+}
