@@ -31,7 +31,7 @@ if [ ! -f "$ENV" ]; then
   exit 1
 fi
 
-get() { grep -E "^$1=" "$ENV" | head -n1 | cut -d= -f2-; }
+get() { grep -E "^$1=" "$ENV" | head -n1 | cut -d= -f2- | tr -d '\r'; }
 # Portable in-place edit (GNU and macOS sed differ on -i)
 setv() {
   if grep -qE "^$1=" "$ENV"; then
