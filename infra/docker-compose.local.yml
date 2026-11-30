@@ -1,0 +1,22 @@
+# Local mode: run on your own computer, no server or domain.
+# Used by `bash scripts/install.sh --local`. Caddy is skipped and a free
+# Cloudflare quick tunnel gives n8n a public HTTPS address for Meta's webhook.
+# The tunnel address changes every time the tunnel container restarts;
+# `bash scripts/tunnel-url.sh` prints the current one.
+services:
+  caddy:
+    profiles: ["server"]
+
+  n8n:
+    environment:
+      - N8N_HOST=localhost
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=${PUBLIC_URL:-http://localhost:5678/}
+      - N8N_SECURE_COOKIE=false
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.1
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://n8n:5678
+    depends_on:
+      - n8n

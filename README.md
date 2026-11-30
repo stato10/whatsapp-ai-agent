@@ -45,11 +45,11 @@ flowchart LR
 ## Repository layout
 
 ```
-infra/       docker-compose (n8n, Postgres, Caddy), DB schema, .env template
+infra/       docker-compose (n8n, Postgres, Caddy; local override with a tunnel), DB schema, .env template
 workflows/   n8n workflows (imported automatically)
 knowledge/   business info the bot answers from  ← edit per client
 prompts/     agent system prompt                 ← edit per client
-scripts/     install.sh, load-content.sh, test-webhook.sh
+scripts/     install.sh (--local), load-content.sh, test-webhook.sh, tunnel-url.sh
 docs/        setup guide
 ```
 
@@ -61,6 +61,16 @@ cp infra/.env.example infra/.env && nano infra/.env   # domain, Meta + OpenAI ke
 sudo bash scripts/install.sh
 ```
 Then point Meta's webhook to `https://<domain>/webhook/whatsapp`. Full walkthrough in [docs/SETUP.md](docs/SETUP.md).
+
+### Zero-cost mode
+
+Run it on your own machine with Docker Desktop, no server or domain needed:
+
+```bash
+bash scripts/install.sh --local
+```
+
+A Cloudflare quick tunnel gives n8n a public HTTPS URL for Meta's webhook (`scripts/tunnel-url.sh` prints it). Any OpenAI-compatible provider works through `OPENAI_BASE_URL`, e.g. Groq's free tier (Llama for chat, Whisper for voice notes). Together with Meta's free test number, the whole stack runs at no cost.
 
 ## Adapting to a new client
 

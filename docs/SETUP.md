@@ -3,6 +3,10 @@
 כל הקוד, ה-workflows וההגדרות כבר מוכנים ב-repo. נשארו רק פעולות שדורשות חשבון, תשלום או אימות זהות שלך.
 סה"כ: בערך שעה–שעה וחצי.
 
+יש שני מסלולים:
+- **🆓 מסלול חינמי** (מומלץ לבדיקות ולתיק עבודות): רץ על המחשב שלך, AI של Groq, מספר הבדיקה של Meta. אפס עלות, בלי כרטיס אשראי. [קפוץ למסלול החינמי ↓](#-מסלול-חינמי--על-המחשב-שלך)
+- **🖥️ מסלול שרת** (ללקוח אמיתי, 24/7): שרת VPS + OpenAI. ממשיך כאן למטה.
+
 ---
 
 ## ✅ צ'קליסט
@@ -88,6 +92,57 @@ WhatsApp Manager → Message templates → Create → קטגוריה **Utility**
 ```
 היי {{1}}, תזכורת לתור שלך ב-{{2}} בשעה {{3}}. אם צריך לשנות – פשוט תכתוב/י כאן 🙏
 ```
+
+---
+
+## 🆓 מסלול חינמי – על המחשב שלך
+
+אותו בוט בדיוק, בלי שרת, בלי דומיין ובלי תשלום.
+**ההבדלים:** הבוט עונה רק כשהמחשב דולק ו-Docker רץ, ולמודל החינמי יש מגבלת שימוש יומית (מספיקה לבדיקות ולהדגמות).
+
+### א. Docker Desktop (10 דק')
+- התקן מ-[docker.com/products/docker-desktop](https://www.docker.com/products/docker-desktop/) והפעל אותו.
+- **Windows:** במהלך ההתקנה בחר WSL 2. אחר כך פתח את **Ubuntu** מתפריט התחל (אם אין: בטרמינל `wsl --install`, ואתחול) – כל הפקודות למטה רצות בחלון ה-Ubuntu.
+- **Mac:** כל הפקודות רצות ב-Terminal.
+
+### ב. מפתח Groq – AI חינמי (3 דק')
+1. [console.groq.com](https://console.groq.com) → התחבר עם גוגל.
+2. **API Keys** → Create API Key → שמור אותו.
+3. בדוק ב-**Models** שהמודלים `llama-3.3-70b-versatile` (שיחה) ו-`whisper-large-v3` (הודעות קוליות) עדיין ברשימה. אם הוחלפו – קח את הדגם המקביל ועדכן בשלב ד.
+
+### ג. Meta + וואטסאפ
+בדיוק כמו [שלב 4](#4-meta--וואטסאפ) – מספר הבדיקה של Meta חינמי.
+
+### ד. התקנה (10 דק')
+```bash
+git clone https://github.com/stato10/whatsapp-ai-agent.git
+cd whatsapp-ai-agent
+cp infra/.env.example infra/.env
+nano infra/.env
+```
+מלא את אותם שדות כמו ב[שלב 5](#5-התקנה), **חוץ מ-`DOMAIN` ו-`EMAIL`** (לא צריך). ב-`OPENAI_API_KEY` שים את מפתח ה-Groq, ושנה את שלוש השורות האלה:
+```
+OPENAI_BASE_URL=https://api.groq.com/openai/v1
+OPENAI_MODEL=llama-3.3-70b-versatile
+OPENAI_TRANSCRIBE_MODEL=whisper-large-v3
+```
+שמור והרץ (בלי sudo):
+```bash
+bash scripts/install.sh --local
+```
+הסקריפט מעלה את המערכת וגם **מנהרה חינמית של Cloudflare** שנותנת כתובת HTTPS ציבורית (משהו כמו `https://xxx-yyy.trycloudflare.com`). בסוף הוא מדפיס את ה-Callback URL וה-Verify token.
+
+### ה. חיבור ובדיקה
+1. פתח `http://localhost:5678` וצור משתמש מנהל ב-n8n.
+2. ב-Meta → WhatsApp → Configuration → Webhook: הדבק את ה-Callback URL וה-Verify token שהסקריפט הדפיס → Verify and save → Subscribe ל-**messages**.
+3. שלח הודעה מהטלפון למספר הבדיקה 🎉
+
+> ⚠️ **כתובת המנהרה משתנה** בכל פעם שהיא מופעלת מחדש (למשל אחרי אתחול המחשב). אז מריצים `bash scripts/tunnel-url.sh` ומדביקים את הכתובת החדשה ב-Meta (עם `/webhook/whatsapp` בסוף).
+
+### מה עולה כסף אם ממשיכים לפרודקשן
+- **שרת 24/7:** Oracle Cloud Always Free נותן שרת חינמי (דורש כרטיס אשראי לאימות בלבד), או VPS ב-~5$ לחודש → עוברים ל[מסלול השרת](#1-שרת-vps).
+- **וואטסאפ:** מענה ללקוח שכתב לבוט – חינם. תזכורות/מעקב שנשלחים יותר מ-24 שעות אחרי ההודעה האחרונה של הלקוח – כמה אגורות להודעה (תבנית מאושרת).
+- **AI:** ל-Groq יש מגבלת קצב. ללקוח עם הרבה פניות עדיף OpenAI (`gpt-5-mini` – זול מאוד, ומדויק יותר בעברית).
 
 ---
 
