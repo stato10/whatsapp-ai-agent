@@ -4,7 +4,8 @@
 # The bot uses the new text from the next message on; no restart needed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PSQL=${PSQL:-"docker compose -f $ROOT/infra/docker-compose.yml --env-file $ROOT/infra/.env exec -T postgres psql -U bot -d bot -v ON_ERROR_STOP=1"}
+cd "$ROOT"   # relative paths below survive a project folder with spaces
+PSQL=${PSQL:-"docker compose -f infra/docker-compose.yml --env-file infra/.env exec -T postgres psql -U bot -d bot -v ON_ERROR_STOP=1"}
 
 load() {
   local key="$1" file="$2"

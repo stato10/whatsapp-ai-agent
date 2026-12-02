@@ -11,16 +11,19 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Work from the project root with relative paths, so a folder name with spaces
+# (e.g. "GitHub Project") doesn't break the unquoted $COMPOSE command strings.
+cd "$ROOT"
 ENV="$ROOT/infra/.env"
 LOCAL=false
 [ "${1:-}" = "--local" ] && LOCAL=true
 
 if $LOCAL; then
-  COMPOSE="docker compose -f $ROOT/infra/docker-compose.yml -f $ROOT/infra/docker-compose.local.yml --env-file $ENV"
+  COMPOSE="docker compose -f infra/docker-compose.yml -f infra/docker-compose.local.yml --env-file infra/.env"
   command -v docker >/dev/null || { echo "Install Docker Desktop first: https://www.docker.com/products/docker-desktop/"; exit 1; }
   docker info >/dev/null 2>&1 || { echo "Docker is not running. Start Docker Desktop and try again."; exit 1; }
 else
-  COMPOSE="docker compose -f $ROOT/infra/docker-compose.yml --env-file $ENV"
+  COMPOSE="docker compose -f infra/docker-compose.yml --env-file infra/.env"
   [ "$(id -u)" -eq 0 ] || { echo "Run with sudo: sudo bash scripts/install.sh"; exit 1; }
 fi
 export PSQL="$COMPOSE exec -T postgres psql -U bot -d bot -v ON_ERROR_STOP=1"
@@ -69,7 +72,9 @@ echo ">> Starting services"
 $COMPOSE up -d
 echo -n ">> Waiting for n8n"
 up=false
-for i in $(seq 1 60); do curl -sf http://127.0.0.1:5678/healthz >/dev/null && { up=true; break; }; echo -n .; sleep 3; done; echo
+# /healthz answers before the first-run DB migrations finish; /healthz/readiness waits for them.
+# Importing while they run makes the CLI start its own migrations in parallel and crash.
+for i in $(seq 1 100); do curl -sf http://127.0.0.1:5678/healthz/readiness >/dev/null && { up=true; break; }; echo -n .; sleep 3; done; echo
 $up || { echo "n8n did not start. See: $COMPOSE logs n8n"; exit 1; }
 
 echo ">> Loading system prompt + business knowledge"
